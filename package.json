@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsc && node --test tests/*.test.mjs",
     "check": "npm run typecheck && npm test && npm run build",
+    "coverage": "node tools/coverage/run.mjs",
     "start": "python3 -m http.server 5203 --bind 127.0.0.1 --directory dist"
   },
   "devDependencies": {
