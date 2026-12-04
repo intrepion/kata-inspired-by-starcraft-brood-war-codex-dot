@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {load,W,H} from '../../src/engine.ts';
+import {load,save,W,H} from '../../src/engine.ts';
 
 test('deploying selects workers and queues production, pause freezes simulation, and a saved expedition reloads and replays',async()=>{
  const n=new Map(), persisted=new Map(), painted=new Set();
@@ -33,6 +33,10 @@ test('deploying selects workers and queues production, pause freezes simulation,
  const canvas=$('map'), pointer=(x,y,button=0)=>({clientX:x,clientY:y,button,pointerId:1});
  $('continue').click();let now=performance.now();frame(now+=160);
  assert.match($('status').textContent,/No valid save/);
+ persisted.set('cinder-save','{broken');
+ $('continue').click();frame(now+=160);
+ assert.match($('status').textContent,/No valid save/);
+ assert.equal($('overlay').classes.has('hidden'),false);
  $('start').click();assert.ok($('overlay').classes.has('hidden'));
  $('workers').click();assert.match($('selection').textContent,/units selected/);
  command('Move / interact');canvas.onpointerdown(pointer(16,16));assert.ok(canvas.focused);
@@ -49,4 +53,54 @@ test('deploying selects workers and queues production, pause freezes simulation,
  $('replay').click();frame(now+=160);assert.equal($('save').disabled,true);
  for(let i=0;i<100&&!$('status').textContent.includes('REPLAY COMPLETE');i++)frame(now+=160);
  assert.match($('status').textContent,/REPLAY COMPLETE/);
+ const finished=load(persisted.get('cinder-save'));
+ finished.winner=0;
+ persisted.set('cinder-save',save(finished));
+ $('load').click();frame(now+=160);
+ assert.match($('overlay').innerHTML,/EXPEDITION REPORT.*Signal secured/);
+ assert.equal($('overlay').classes.has('hidden'),false);
+ assert.equal(load(persisted.get('cinder-last')).winner,0);
+ $('watch').click();frame(now+=160);
+ assert.ok($('overlay').classes.has('hidden'));
+ assert.equal($('save').disabled,true);
+ finished.winner=1;
+ persisted.set('cinder-save',save(finished));
+ $('load').click();frame(now+=160);
+ assert.match($('overlay').innerHTML,/EXPEDITION REPORT.*Signal lost/);
+ $('retry').click();
+ assert.match($('overlay').innerHTML,/id="start"/);
+ $('start').click();
+ $('save').click();
+ const fresh=load(persisted.get('cinder-save'));
+ const worker=fresh.entities.find(e=>e.team===0&&e.kind==='worker');
+ assert.ok(worker);
+ const lo=pointer(worker.x-.4,worker.y-.4), hi=pointer(worker.x+.4,worker.y+.4);
+ canvas.onpointerdown(lo);canvas.onpointermove(hi);canvas.onpointercancel();canvas.onpointerup(hi);
+ assert.equal($('selection').textContent,'No selection');
+ canvas.onpointerdown(lo);canvas.onpointermove(hi);canvas.onpointerup({...hi,shiftKey:true});
+ assert.match($('selection').textContent,/Worker|worker|units selected/);
+ canvas.onpointerdown(pointer(worker.x+2,worker.y+2,2));
+ $('save').click();
+ assert.ok(load(persisted.get('cinder-save')).log.some(e=>(e.command??e.c??e).type==='order'));
+ let contexts=0;const heard=[];
+ class AudioMock {
+  constructor(){contexts++;}
+  currentTime=0;
+  destination={};
+  async resume(){}
+  createOscillator(){
+   return {frequency:{setValueAtTime:hz=>heard.push(hz),exponentialRampToValueAtTime(){}},connect(){},start(){},stop(){}};
+  }
+  createGain(){return {gain:{setValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){}};}
+ }
+ globalThis.AudioContext=AudioMock;
+ $('audio').click();
+ assert.equal($('audio').textContent,'Sound on');
+ assert.deepEqual(heard,[360]);
+ $('audio').click();
+ assert.equal($('audio').textContent,'Sound off');
+ assert.deepEqual(heard,[360]);
+ $('audio').click();
+ assert.deepEqual(heard,[360,360]);
+ assert.equal(contexts,1);
 });
