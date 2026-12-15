@@ -10,6 +10,8 @@ import {
   load,
   replay,
   pathfind,
+  canSee,
+  fogAt,
 } from "../build/engine.js";
 const run = (s, n) => {
   for (let i = 0; i < n; i++) step(s);
@@ -333,4 +335,123 @@ test("workers deliver existing gas before gathering ore after a new order", () =
   for (let i = 0; i < 300 && s.gas[0] === 0; i++) step(s);
   assert.equal(s.gas[0], carried);
   assert.equal(s.ore[0], 320);
+});
+
+test("save rejects corrupt economy, duplicate or stale IDs, and impossible resource nodes", () => {
+  for (const [mutate, error] of [
+    [s => {s.gas = [0, -1];}, /Invalid economy/],
+    [s => {s.economy = "unknown";}, /Invalid economy/],
+    [s => {s.entities[1].id = s.entities[0].id;}, /Invalid identifiers/],
+    [s => {s.nextId = s.entities.at(-1).id;}, /Invalid identifiers/],
+    [s => {s.nodes[0].amount = -1;}, /Invalid ore/],
+    [s => {s.nodes[0].kind = "unknown";}, /Invalid ore/],
+  ]) {
+    const state = createMatch();
+    mutate(state);
+    assert.throws(() => load(save(state)), error);
+  }
+});
+
+test("invalid point and defeated scout never disclose unexplored terrain", () => {
+  const state = createMatch();
+  const scout = add(state, "dart", 0, 24, 15);
+  scout.hp = 0;
+  assert.equal(canSee(state, 0, {x: Infinity, y: 15}), false);
+  assert.equal(command(state, {type: "stop", ids: [scout.id]}), true);
+  assert.equal(fogAt(state, 0, {x: 24, y: 15}), "unexplored");
+  const order = command(state, {type: "order", ids: [scout.id], kind: "constructor"});
+  assert.equal(order, false);
+  state.winner = 0;
+  assert.equal(command(state, {type: "stop", ids: [scout.id]}), false);
+});
+
+test("an enclosed builder cannot spend on a visible but inaccessible site", () => {
+  const state = createMatch();
+  const worker = state.entities.find(e => e.kind === "worker" && e.team === 0);
+  Object.assign(worker, {x: 8, y: 9});
+  for (const [x,y] of [[7,9],[9,9],[8,8],[8,10]]) add(state, "pylon", 0, x, y);
+  const ore = state.ore[0];
+  assert.equal(command(state, {type: "build", ids: [worker.id], kind: "pylon", x: 12, y: 9}), false);
+  assert.equal(state.ore[0], ore);
+  assert.match(state.message, /cannot reach/);
+});
+
+test("a replacement worker resumes a stopped construction and gathers only while ore remains", () => {
+  const state = createMatch("training");
+  const [first, second] = state.entities.filter(e => e.kind === "worker" && e.team === 0);
+  assert.equal(command(state, {type: "build", ids: [first.id], kind: "pylon", x: 8, y: 9}), true);
+  const site = state.entities.at(-1);
+  command(state, {type: "stop", ids: [first.id]});
+  assert.equal(command(state, {type: "order", ids: [second.id], target: site.id}), true);
+  assert.equal(second.order.mode, "build");
+  assert.match(state.message, /Resuming construction/);
+  run(state, 150);
+  assert.equal(site.progress, 1);
+  const node = state.nodes[0];
+  assert.equal(command(state, {type: "order", ids: [first.id], target: node.id}), true);
+  node.amount = 0;
+  step(state);
+  assert.equal(first.order, undefined);
+  node.amount = 10;
+  assert.equal(command(state, {type: "order", ids: [first.id], target: node.id}), true);
+  state.nodes = state.nodes.filter(n => n.id !== node.id);
+  step(state);
+  assert.equal(first.order, undefined);
+});
+
+test("an attack refollows a visible moving target and clears a vanished one", () => {
+  const state = createMatch("training");
+  const dart = state.entities.find(e => e.kind === "dart" && e.team === 0);
+  const foe = add(state, "worker", 1, dart.x + 5, dart.y);
+  assert.equal(command(state, {type: "order", ids: [dart.id], target: foe.id}), true);
+  assert.equal(dart.order.mode, "attack");
+  dart.order.path = [];
+  foe.y -= 1;
+  step(state);
+  assert.equal(dart.order.y, foe.y);
+  assert.ok(dart.order.path.length);
+  state.entities = state.entities.filter(e => e.id !== foe.id);
+  step(state);
+  assert.equal(dart.order, undefined);
+});
+
+test("late training AI sends its army homewards, and a missing opposing core ends the match", () => {
+  const state = createMatch("training");
+  state.tick = 2399;
+  const dart = state.entities.find(e => e.kind === "dart" && e.team === 1);
+  step(state);
+  assert.equal(dart.order.mode, "attack");
+  assert.equal(dart.order.x, 3);
+  state.tick = 2419;
+  state.entities = state.entities.filter(e => e.team !== 1 || e.kind !== "core");
+  step(state);
+  assert.equal(state.winner, 0);
+});
+
+test("coordinate-free commands cannot spend on an unseen corner or move a unit", () => {
+  const state = createMatch();
+  const worker = state.entities.find(e => e.kind === "worker" && e.team === 0);
+  const ore = state.ore[0];
+  const position = [worker.x, worker.y];
+  assert.equal(command(state, {type: "build", ids: [worker.id], kind: "pylon"}), false);
+  assert.equal(state.ore[0], ore);
+  assert.equal(command(state, {type: "order", ids: [worker.id]}), true);
+  step(state);
+  assert.deepEqual([worker.x, worker.y], position);
+});
+
+test("ready production stays queued without a clear exit", () => {
+  const state = createMatch("training");
+  const factory = state.entities.find(e => e.kind === "foundry" && e.team === 0);
+  for (const [dx,dy] of [[2,0],[-2,0],[0,-2]]) add(state, "pylon", 0, factory.x + dx, factory.y + dy);
+  assert.equal(command(state, {type: "train", ids: [factory.id], kind: "dart"}), true);
+  const paid = state.ore[0];
+  run(state, 80);
+  assert.deepEqual(factory.queue, ["dart"]);
+  assert.equal(state.ore[0], paid);
+  state.entities = state.entities.filter(e => e.kind !== "pylon" || e.x !== factory.x + 2);
+  step(state);
+  assert.equal(factory.queue.length, 0);
+  assert.equal(state.entities.at(-1).kind, "dart");
+  assert.equal(state.ore[0], paid);
 });
